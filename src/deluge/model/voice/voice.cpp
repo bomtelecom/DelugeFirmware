@@ -21,6 +21,7 @@
 #include "dsp/dx/engine.h"
 #include "dsp/filter/filter_set.h"
 #include "dsp/oscillators/sine_osc.h"
+#include "dsp/stereo_pan.h"
 #include "dsp/timestretch/time_stretcher.h"
 #include "dsp/util.hpp"
 #include "gui/waveform/waveform_renderer.h"
@@ -42,6 +43,7 @@
 #include "processing/live/live_pitch_shifter.h"
 #include "processing/render_wave.h"
 #include "processing/sound/sound.h"
+#include "processing/sound/synth_mode_traits.h"
 #include "storage/audio/audio_file_manager.h"
 #include "storage/cluster/cluster.h"
 #include "storage/flash_storage.h"
@@ -233,7 +235,7 @@ bool Voice::noteOn(ModelStackWithSoundFlags* modelStack, int32_t newNoteCodeBefo
 			guides[s].noteOffReceived = false;
 			guides[s].sequenceSyncLengthTicks = 0; // That's the default - may get overwritten below
 
-			if (sound.getSynthMode() != SynthMode::FM
+			if (synth_mode::mayHaveResourceOscillators(sound.synthMode)
 			    && (sound.sources[s].oscType == OscType::SAMPLE || sound.sources[s].oscType == OscType::WAVETABLE)) {
 
 				// Set up MultiRange
@@ -289,7 +291,7 @@ bool Voice::noteOn(ModelStackWithSoundFlags* modelStack, int32_t newNoteCodeBefo
 		}
 		else {
 gotInactive:
-			if (sound.getSynthMode() == SynthMode::RINGMOD) {
+			if (synth_mode::requiresBothSources(sound.synthMode)) {
 				return false;
 			}
 			sourceEverActive = false;
@@ -315,7 +317,7 @@ activenessDetermined:
 
 		// FM overrides osc type to always be sines
 		OscType oscType;
-		if (sound.getSynthMode() == SynthMode::FM) {
+		if (!synth_mode::oscTypeApplies(sound.synthMode)) {
 			oscType = OscType::SINE;
 		}
 		else {
@@ -347,7 +349,7 @@ activenessDetermined:
 		}
 	}
 
-	if (sound.getSynthMode() == SynthMode::FM) {
+	if (synth_mode::hasModulators(sound.synthMode)) {
 		uint32_t initialPhase = getOscInitialPhaseForZero(OscType::SINE);
 		for (int32_t u = 0; u < sound.numUnison; u++) {
 			for (int32_t m = 0; m < kNumModulators; m++) {
@@ -411,8 +413,10 @@ void Voice::setupPorta(const Sound& sound) {
 	portaEnvelopePos = 0;
 	int32_t semitoneAdjustment = sound.lastNoteCode - noteCodeAfterArpeggiation;
 
-	int32_t noteWithinOctave = (semitoneAdjustment + 120) % 12;
-	int32_t octave = (semitoneAdjustment + 120) / 12;
+	// Two notes can be more than 120 semitones apart, and a signed % would then give a negative table index. The
+	// unsigned form (as in calculatePhaseIncrements()) gives the same result for everything else.
+	int32_t noteWithinOctave = (uint16_t)(semitoneAdjustment + 240) % 12;
+	int32_t octave = (uint16_t)(semitoneAdjustment + 240) / 12 - 10;
 
 	int32_t phaseIncrement = noteIntervalTable[noteWithinOctave];
 
@@ -433,13 +437,13 @@ void Voice::randomizeOscPhases(const Sound& sound) {
 			unisonParts[u].sources[s].oscPos = getNoise();
 			// Otherwise every note's side saws would start from the same place and sweep the same way
 			if (sound.sources[s].oscType == OscType::SUPERSAW) {
-				for (uint32_t& phase : unisonParts[u].sources[s].supersawPhases) {
+				for (uint32_t& phase : unisonParts[u].sources[s].oscAux.supersawPhases) {
 					phase = getNoise();
 				}
 			}
 			// TODO: we should do sample play pos, too
 		}
-		if (sound.getSynthMode() == SynthMode::FM) {
+		if (synth_mode::hasModulators(sound.synthMode)) {
 			for (int32_t m = 0; m < kNumModulators; m++) {
 				unisonParts[u].modulatorPhase[m] = getNoise();
 			}
@@ -481,12 +485,13 @@ makeInactive: // Frequency too high to render! (Higher than 22.05kHz)
 		uint32_t phaseIncrement;
 
 		// Sample-osc
-		if (sound.getSynthMode() != SynthMode::FM
+		if (synth_mode::mayHaveResourceOscillators(sound.synthMode)
 		    && (source->oscType == OscType::SAMPLE || source->oscType == OscType::INPUT_L
 		        || source->oscType == OscType::INPUT_R || source->oscType == OscType::INPUT_STEREO)) {
 
 			int32_t pitchAdjustNeutralValue;
-			if (source->oscType == OscType::SAMPLE) {
+			// A SAMPLE source can have no holder (it was off at note-on, or its range has no file) - see above
+			if (source->oscType == OscType::SAMPLE && guides[s].audioFileHolder) {
 				pitchAdjustNeutralValue = ((SampleHolder*)guides[s].audioFileHolder)->neutralPhaseIncrement;
 			}
 			else {
@@ -538,7 +543,7 @@ makeInactive: // Frequency too high to render! (Higher than 22.05kHz)
 		}
 
 		// Cents
-		if (source->oscType == OscType::SAMPLE) { // guides[s].sampleHolder
+		if (source->oscType == OscType::SAMPLE && guides[s].audioFileHolder) { // guides[s].sampleHolder
 			phaseIncrement = ((SampleHolderForVoice*)guides[s].audioFileHolder)->fineTuner.detune(phaseIncrement);
 		}
 		else {
@@ -560,7 +565,7 @@ makeInactive: // Frequency too high to render! (Higher than 22.05kHz)
 	}
 
 	// FM modulators
-	if (sound.getSynthMode() == SynthMode::FM) {
+	if (synth_mode::hasModulators(sound.synthMode)) {
 		for (int32_t m = 0; m < kNumModulators; m++) {
 
 			if (!noteLocks.modulatorActive(sound, m, paramManager)) {
@@ -568,8 +573,10 @@ makeInactive: // Frequency too high to render! (Higher than 22.05kHz)
 			}
 
 			int32_t transposedNoteCode = noteCodeWithMasterTranspose + sound.modulatorTranspose[m];
-			int32_t noteWithinOctave = (transposedNoteCode + 120 - 4) % 12;
-			int32_t octave = (transposedNoteCode + 120 - 4) / 12;
+			// Unsigned, like the carrier branches above: with large negative transposes the sum is negative, and a
+			// signed % would give a negative table index. Same result as before for everything else.
+			int32_t noteWithinOctave = (uint16_t)(transposedNoteCode + 240 - 4) % 12;
+			int32_t octave = (uint16_t)(transposedNoteCode + 240 - 4) / 12 - 10;
 			int32_t shiftRightAmount = 20 - octave;
 
 			int32_t phaseIncrement;
@@ -641,7 +648,7 @@ void Voice::noteOff(ModelStackWithSoundFlags* modelStack, bool allowReleaseStage
 		previouslyIgnoredNoteOff = true;
 	}
 
-	if (sound.synthMode != SynthMode::FM) {
+	if (synth_mode::mayHaveResourceOscillators(sound.synthMode)) {
 		for (int32_t s = 0; s < kNumSources; s++) {
 			if (sound.sources[s].oscType == OscType::SAMPLE && guides[s].loopEndPlaybackAtByte) {
 				for (int32_t u = 0; u < sound.numUnison; u++) {
@@ -904,8 +911,8 @@ uint32_t Voice::getLocalLFOPhaseIncrement(LFO_ID lfoId, deluge::modulation::para
 
 	// If not already releasing and some release is set, and no noise-source...
 	//@todo - cache this, it never changes
-	if (sound.getSynthMode() != SynthMode::FM && envelopes[0].state < EnvelopeStage::RELEASE && hasReleaseStage()
-	    && !noteLocks.noiseEverActive(paramManager)) {
+	if (synth_mode::mayHaveResourceOscillators(sound.synthMode) && envelopes[0].state < EnvelopeStage::RELEASE
+	    && hasReleaseStage() && !noteLocks.noiseEverActive(paramManager)) {
 
 		uint32_t whichSourcesNeedAttention = 0;
 
@@ -1054,7 +1061,7 @@ skipAutoRelease: {}
 	int32_t overallOscillatorAmplitudeIncrement;
 
 	// If not ringmod, then sources need their volume calculated
-	if (synthMode != SynthMode::RINGMOD) [[likely]] {
+	if (synth_mode::sourceVolumeApplies(synthMode)) [[likely]] {
 
 		// params::LOCAL_OSC_x_VOLUME can normally only be up to a quarter of full range, but patching can make it up to
 		// full-range overallOscAmplitude (same range as) params::LOCAL_VOLUME, is the same.
@@ -1065,7 +1072,7 @@ skipAutoRelease: {}
 
 		// If FM, we work the overall amplitude into each oscillator's, to avoid having to do an extra multiplication
 		// for every audio sample at the end
-		if (synthMode == SynthMode::FM) {
+		if (!synth_mode::appliesOverallAmplitudeAfterFilter(synthMode)) {
 
 			// Apply compensation for unison
 			overallOscAmplitude =
@@ -1136,7 +1143,7 @@ skipAutoRelease: {}
 		filterGainLastTime = filterGain;
 
 		// If FM, cache whether modulators are active
-		if (synthMode == SynthMode::FM) {
+		if (synth_mode::hasModulators(synthMode)) {
 			for (int32_t m = 0; m < kNumModulators; m++) {
 				modulatorsActive[m] =
 				    (paramFinalValues[params::LOCAL_MODULATOR_0_VOLUME + m] != 0 || modulatorAmplitudeLastTime[m] != 0);
@@ -1153,13 +1160,15 @@ skipAutoRelease: {}
 
 	int32_t sourceWaveIndexIncrements[kNumSources];
 
-	if (synthMode != SynthMode::FM) {
+	if (synth_mode::appliesOverallAmplitudeAfterFilter(synthMode)) {
 		if (!doneFirstRender && paramFinalValues[params::LOCAL_ENV_0_ATTACK] > 245632) {
 			overallOscAmplitudeLastTime = overallOscAmplitude;
 		}
 		overallOscillatorAmplitudeIncrement =
 		    deluge::divideBySmall((int32_t)(overallOscAmplitude - overallOscAmplitudeLastTime), numSamples);
+	}
 
+	if (synth_mode::oscTypeApplies(synthMode)) {
 		for (int32_t s = 0; s < kNumSources; s++) {
 			sourceWaveIndexIncrements[s] = deluge::divideBySmall(
 			    (int32_t)(paramFinalValues[params::LOCAL_OSC_A_WAVE_INDEX + s] - sourceWaveIndexesLastTime[s]),
@@ -1200,7 +1209,7 @@ skipAutoRelease: {}
 
 	// If any noise, do that. By cutting a corner here, we do it just once for all "unison", rather than for each
 	// unison. Increasing number of unison cuts the volume of the oscillators
-	if (paramFinalValues[params::LOCAL_NOISE_VOLUME] != 0 && synthMode != SynthMode::FM) [[unlikely]] {
+	if (paramFinalValues[params::LOCAL_NOISE_VOLUME] != 0 && synth_mode::hasNoise(synthMode)) [[unlikely]] {
 
 		// This was >>2, but because I had a bug in V2.0.x which made noise too loud if filter on,
 		// I'm now making this louder to compensate and remain consistent by going just >>1.
@@ -1240,8 +1249,9 @@ skipAutoRelease: {}
 
 	uint32_t sourcesToRenderInStereo = 0;
 
+	switch (synthMode) {
 	// Normal mode: subtractive / samples. We do each source first, for all unison
-	if (synthMode == SynthMode::SUBTRACTIVE) {
+	case SynthMode::SUBTRACTIVE: {
 		bool unisonPartBecameInactive = false;
 
 		uint32_t oscSyncPhaseIncrement[kMaxNumVoicesUnison];
@@ -1336,10 +1346,12 @@ skipAutoRelease: {}
 				}
 			}
 		}
+		break;
 	}
 
 	// Otherwise (FM and ringmod) we go through each unison first, and for each one we render both sources together
-	else {
+	case SynthMode::FM:
+	case SynthMode::RINGMOD: {
 		if (stereoUnison) {
 			// oscBuffer is always a stereo temp buffer
 			didStereoTempBuffer = true;
@@ -1348,8 +1360,8 @@ skipAutoRelease: {}
 		// For each unison part
 		for (int32_t u = 0; u < sound.numUnison; u++) {
 
-			int32_t unisonAmplitudeL, unisonAmplitudeR;
-			shouldDoPanning((stereoUnison ? sound.unisonPan[u] : 0), &unisonAmplitudeL, &unisonAmplitudeR);
+			int32_t unisonAmplitudeL = stereoUnison ? sound.unisonAmplitudeL[u] : 1073741823;
+			int32_t unisonAmplitudeR = stereoUnison ? sound.unisonAmplitudeR[u] : 1073741823;
 
 			// Work out the phase increments of the two sources. If these are too high, sourceAmplitudes[s] is set to 0.
 			// Yes this will affect all unison parts, which seems like it's not what we want, but since we're traversing
@@ -1395,14 +1407,15 @@ skipAutoRelease: {}
 					amplitudeForRingMod = multiply_32x32_rshift32_rounded(amplitudeForRingMod, filterGain) << 4;
 				}
 
-				bool doingOscSyncThisOscillator = false;
-				int32_t s = 0;
-				goto cantBeDoingOscSyncForFirstOsc;
+				// Each source is rendered into its own spare buffer row: source 0 into row 3, source 1 into row 2. Only
+				// source 1 can be synced, and the osc sync renderer writes 4 samples at a time, so it can write up to 3
+				// samples past numSamples - with a full-size render, into the start of the next row. So source 1 goes
+				// first, into row 2, and source 0 then overwrites that spill when it renders row 3. (A synced source in
+				// row 3 would write past the end of spareRenderingBuffer.)
+				for (int32_t s = 1; s >= 0; s--) {
+					bool doingOscSyncThisOscillator = (s == 1) && doingOscSync;
+					int32_t* sourceBuffer = spareRenderingBuffer[3 - s];
 
-				for (; s < 2; s++) {
-					doingOscSyncThisOscillator = doingOscSync;
-
-cantBeDoingOscSyncForFirstOsc:
 					// Work out pulse width, from parameter. This has no effect if we're not actually using square
 					// waves, but just do it anyway, it's a simple calculation
 					int32_t pulseWidth =
@@ -1418,11 +1431,10 @@ cantBeDoingOscSyncForFirstOsc:
 					                           : nullptr;
 
 					dsp::Oscillator::renderOsc(
-					    oscType, 0, spareRenderingBuffer[s + 2], spareRenderingBuffer[s + 2] + numSamples, numSamples,
-					    phaseIncrements[s], pulseWidth, &unisonParts[u].sources[s].oscPos, false, 0,
-					    doingOscSyncThisOscillator, oscSyncPos[u], phaseIncrements[0], sound.oscRetriggerPhase[s],
-					    sourceWaveIndexIncrements[s], sourceWaveIndexesLastTime[s], waveTable,
-					    &unisonParts[u].sources[s].supersawPhases);
+					    oscType, 0, sourceBuffer, sourceBuffer + numSamples, numSamples, phaseIncrements[s], pulseWidth,
+					    &unisonParts[u].sources[s].oscPos, false, 0, doingOscSyncThisOscillator, oscSyncPos[u],
+					    phaseIncrements[0], sound.oscRetriggerPhase[s], sourceWaveIndexIncrements[s],
+					    sourceWaveIndexesLastTime[s], waveTable, &unisonParts[u].sources[s].oscAux);
 
 					// Sine and triangle waves come out bigger in fixed-amplitude rendering (for arbitrary reasons), so
 					// we need to compensate
@@ -1435,8 +1447,8 @@ cantBeDoingOscSyncForFirstOsc:
 				}
 
 				int32_t* __restrict__ output = oscBuffer;
-				int32_t* __restrict__ input0 = spareRenderingBuffer[2];
-				int32_t* __restrict__ input1 = spareRenderingBuffer[3];
+				int32_t* __restrict__ input0 = spareRenderingBuffer[3]; // Source 0
+				int32_t* __restrict__ input1 = spareRenderingBuffer[2]; // Source 1
 
 				if (stereoUnison) {
 					int32_t const* const oscBufferEnd = oscBuffer + 2 * numSamples;
@@ -1570,15 +1582,12 @@ noModulatorsActive:
 carriersDone: {}
 				if (stereoUnison) {
 					// double up the temp buffer
-					for (int32_t i = 0; i < numSamples; i++) {
-						oscBuffer[(i << 1)] += multiply_32x32_rshift32(fmOscBuffer[i], unisonAmplitudeL) << 2;
-						oscBuffer[(i << 1) + 1] += multiply_32x32_rshift32(fmOscBuffer[i], unisonAmplitudeR) << 2;
-					}
+					dsp::addPannedMonoToStereo(oscBuffer, fmOscBuffer, numSamples, unisonAmplitudeL, unisonAmplitudeR);
 				}
 			}
 		}
 
-skipUnisonPart: {}
+skipUnisonPart: { } break; }
 	}
 
 	if (didStereoTempBuffer) {
@@ -1602,7 +1611,7 @@ skipUnisonPart: {}
 				int32_t outputSampleR = *(oscBufferPos++);
 
 				overallOscAmplitudeNow += overallOscillatorAmplitudeIncrement;
-				if (synthMode != SynthMode::FM) {
+				if (synth_mode::appliesOverallAmplitudeAfterFilter(synthMode)) {
 					outputSampleL = multiply_32x32_rshift32_rounded(outputSampleL, overallOscAmplitudeNow) << 1;
 					outputSampleR = multiply_32x32_rshift32_rounded(outputSampleR, overallOscAmplitudeNow) << 1;
 				}
@@ -1632,7 +1641,7 @@ skipUnisonPart: {}
 				int32_t outputSampleR = *(oscBufferPos++);
 
 				overallOscAmplitudeNow += overallOscillatorAmplitudeIncrement;
-				if (synthMode != SynthMode::FM) {
+				if (synth_mode::appliesOverallAmplitudeAfterFilter(synthMode)) {
 					outputSampleL = multiply_32x32_rshift32_rounded(outputSampleL, overallOscAmplitudeNow) << 1;
 					outputSampleR = multiply_32x32_rshift32_rounded(outputSampleR, overallOscAmplitudeNow) << 1;
 				}
@@ -1683,7 +1692,7 @@ skipUnisonPart: {}
 			do {
 				int32_t output = *oscBufferPos;
 
-				if (synthMode != SynthMode::FM) {
+				if (synth_mode::appliesOverallAmplitudeAfterFilter(synthMode)) {
 					overallOscAmplitudeNow += overallOscillatorAmplitudeIncrement;
 					output = multiply_32x32_rshift32_rounded(output, overallOscAmplitudeNow) << 1;
 				}
@@ -1714,7 +1723,7 @@ skipUnisonPart: {}
 			do {
 				int32_t output = *oscBufferPos;
 
-				if (synthMode != SynthMode::FM) {
+				if (synth_mode::appliesOverallAmplitudeAfterFilter(synthMode)) {
 					overallOscAmplitudeNow += overallOscillatorAmplitudeIncrement;
 					output = multiply_32x32_rshift32_rounded(output, overallOscAmplitudeNow) << 1;
 				}
@@ -2083,8 +2092,8 @@ pitchTooHigh:
 		}
 
 		bool stereoUnison = sound.unisonStereoSpread && sound.numUnison > 1 && stereoBuffer;
-		int32_t amplitudeL, amplitudeR;
-		shouldDoPanning((stereoUnison ? sound.unisonPan[u] : 0), &amplitudeL, &amplitudeR);
+		int32_t amplitudeL = stereoUnison ? sound.unisonAmplitudeL[u] : 1073741823;
+		int32_t amplitudeR = stereoUnison ? sound.unisonAmplitudeR[u] : 1073741823;
 		// used if mono source but stereoUnison active
 
 		// If sample...
@@ -2201,6 +2210,11 @@ pitchTooHigh:
 				if (!voiceSample->doneFirstRenderYet && !tryToStartMidNote
 				    && portaEnvelopePos == 0xFFFFFFFF) { // No porta
 
+					// The cached loop would just jump, without the crossfade
+					if (sound.sources[s].loopCrossfadeMs && loopingType != LoopType::NONE) {
+						goto dontUseCache;
+					}
+
 					// If looping, make sure the loop isn't too short. If so, caching just wouldn't sound good /
 					// accurate
 					if (loopingType != LoopType::NONE) {
@@ -2275,7 +2289,8 @@ dontUseCache: {}
 				// for now settle for "don't pay what you don't use", i e no extra copies/maths
 				// if you don't use unison stereo on a sample - bfredl
 				renderBuffer = spareRenderingBuffer[2]; // note: 2 and 3 are used
-				memset(renderBuffer, 0, 2 * SSI_TX_BUFFER_NUM_SAMPLES * sizeof(int32_t));
+				// Only clear what render() can touch: numSamples frames, rounded up to a vector of 4
+				memset(renderBuffer, 0, numChannels * ((numSamples + 3) & ~3) * sizeof(int32_t));
 			}
 
 			// We no longer do caching when there's just time stretching with no pitch adjustment, because the time
@@ -2289,22 +2304,15 @@ dontUseCache: {}
 			bool stillActive = voiceSample->render(
 			    &guides[s], renderBuffer, numSamples, sample, numChannels, loopingType, phaseIncrement,
 			    timeStretchRatio, sourceAmplitude, amplitudeIncrement, interpolationBufferSize,
-			    sound.sources[s].sampleControls.interpolationMode, getPriorityRating());
+			    sound.sources[s].sampleControls.interpolationMode, getPriorityRating(),
+			    (sound.sources[s].loopCrossfadeMs * sample->sampleRate) / 1000);
 
 			if (stereoUnison) {
 				if (numChannels == 2) {
-					// TODO: society if renderBasicSource() took a StereoSample[] buffer already
-					for (int32_t i = 0; i < numSamples; i++) {
-						oscBuffer[(i << 1)] += multiply_32x32_rshift32(renderBuffer[(i << 1)], amplitudeL) << 2;
-						oscBuffer[(i << 1) + 1] += multiply_32x32_rshift32(renderBuffer[(i << 1) + 1], amplitudeR) << 2;
-					}
+					dsp::addPannedStereoToStereo(oscBuffer, renderBuffer, numSamples, amplitudeL, amplitudeR);
 				}
 				else {
-					// TODO: if render buffer was typed we could use addPannedMono()
-					for (int32_t i = 0; i < numSamples; i++) {
-						oscBuffer[(i << 1)] += multiply_32x32_rshift32(renderBuffer[i], amplitudeL) << 2;
-						oscBuffer[(i << 1) + 1] += multiply_32x32_rshift32(renderBuffer[i], amplitudeR) << 2;
-					}
+					dsp::addPannedMonoToStereo(oscBuffer, renderBuffer, numSamples, amplitudeL, amplitudeR);
 				}
 			}
 
@@ -2368,10 +2376,7 @@ dontUseCache: {}
 					source->livePitchShifter->render(renderBuffer, numSamples, phaseIncrement, sourceAmplitude,
 					                                 amplitudeIncrement, interpolationBufferSize);
 
-					for (int32_t i = 0; i < numSamples; i++) {
-						oscBuffer[(i << 1)] += multiply_32x32_rshift32(renderBuffer[i], amplitudeL) << 2;
-						oscBuffer[(i << 1) + 1] += multiply_32x32_rshift32(renderBuffer[i], amplitudeR) << 2;
-					}
+					dsp::addPannedMonoToStereo(oscBuffer, renderBuffer, numSamples, amplitudeL, amplitudeR);
 				}
 				else {
 					source->livePitchShifter->render(oscBuffer, numSamples, phaseIncrement, sourceAmplitude,
@@ -2540,7 +2545,8 @@ dontUseCache: {}
 
 			if (stereoBuffer) {
 				renderBuffer = spareRenderingBuffer[2];
-				memset(renderBuffer, 0, SSI_TX_BUFFER_NUM_SAMPLES * sizeof(int32_t));
+				// renderOsc() accumulates in vectors of 4, so clear numSamples rounded up to that
+				memset(renderBuffer, 0, ((numSamples + 3) & ~3) * sizeof(int32_t));
 			}
 
 			int32_t* oscBufferEnd =
@@ -2556,18 +2562,14 @@ dontUseCache: {}
 			WaveTable* waveTable = guides[s].audioFileHolder != nullptr
 			                           ? static_cast<WaveTable*>(guides[s].audioFileHolder->audioFile)
 			                           : nullptr;
-			dsp::Oscillator::renderOsc(
-			    sound.sources[s].oscType, sourceAmplitude, renderBuffer, oscBufferEnd, numSamples, phaseIncrement,
-			    pulseWidth, &unisonParts[u].sources[s].oscPos, true, amplitudeIncrement, doOscSync,
-			    oscSyncPosThisUnison, oscSyncPhaseIncrementsThisUnison, oscRetriggerPhase, waveIndexIncrement,
-			    sourceWaveIndexesLastTime[s], waveTable, &unisonParts[u].sources[s].supersawPhases);
+			dsp::Oscillator::renderOsc(sound.sources[s].oscType, sourceAmplitude, renderBuffer, oscBufferEnd,
+			                           numSamples, phaseIncrement, pulseWidth, &unisonParts[u].sources[s].oscPos, true,
+			                           amplitudeIncrement, doOscSync, oscSyncPosThisUnison,
+			                           oscSyncPhaseIncrementsThisUnison, oscRetriggerPhase, waveIndexIncrement,
+			                           sourceWaveIndexesLastTime[s], waveTable, &unisonParts[u].sources[s].oscAux);
 
 			if (stereoBuffer) {
-				// TODO: if render buffer was typed we could use addPannedMono()
-				for (int32_t i = 0; i < numSamples; i++) {
-					oscBuffer[(i << 1)] += multiply_32x32_rshift32(renderBuffer[i], amplitudeL) << 2;
-					oscBuffer[(i << 1) + 1] += multiply_32x32_rshift32(renderBuffer[i], amplitudeR) << 2;
-				}
+				dsp::addPannedMonoToStereo(oscBuffer, renderBuffer, numSamples, amplitudeL, amplitudeR);
 			}
 		}
 	}

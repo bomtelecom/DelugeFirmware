@@ -28,6 +28,7 @@
 #include "model/clip/clip.h"
 #include "model/song/song.h"
 #include "processing/sound/sound.h"
+#include "processing/sound/synth_mode_traits.h"
 #include "storage/audio/audio_file.h"
 #include "storage/multi_range/multi_range.h"
 
@@ -62,8 +63,9 @@ bool FileSelector::isRelevant(ModControllableAudio* modControllable, int32_t whi
 	const Source& source = sound->sources[sourceId_];
 
 	// Browsing can load a sample even when the oscillator currently uses a synth waveform.
-	const bool canBrowse = sound->getSynthMode() == SynthMode::SUBTRACTIVE
-	                       || (sound->getSynthMode() == SynthMode::RINGMOD && source.oscType == OscType::WAVETABLE);
+	const bool canBrowse =
+	    synth_mode::allowsSampleOscillators(sound->synthMode)
+	    || (synth_mode::limitsToRingmoddableOscTypes(sound->synthMode) && source.oscType == OscType::WAVETABLE);
 
 	// Once any zone on this oscillator has alternates loaded, loading into slot 1 here would be a
 	// second path to the exact same data as the per-variant File item, so this OSC-level entry steps

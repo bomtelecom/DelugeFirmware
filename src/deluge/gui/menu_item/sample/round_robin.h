@@ -37,6 +37,7 @@
 #include "model/song/song.h"
 #include "processing/sound/sound.h"
 #include "processing/sound/sound_drum.h"
+#include "processing/sound/synth_mode_traits.h"
 #include "storage/audio/audio_file.h"
 #include "storage/multi_range/multisample_range.h"
 #include "util/functions.h"
@@ -209,7 +210,7 @@ inline void applyTransposeToWholeKit(uint8_t sourceId, int32_t transpose, int32_
 		auto* soundDrum = static_cast<SoundDrum*>(thisDrum);
 		Source& source = soundDrum->sources[sourceId];
 
-		if (source.ranges.getNumElements() && soundDrum->getSynthMode() != SynthMode::FM
+		if (source.ranges.getNumElements() && synth_mode::mayHaveResourceOscillators(soundDrum->synthMode)
 		    && source.oscType == OscType::SAMPLE) {
 			auto* range = static_cast<MultisampleRange*>(source.ranges.getElement(0));
 			for (uint8_t slot = 0; slot < kNumVariantSlots; slot++) {

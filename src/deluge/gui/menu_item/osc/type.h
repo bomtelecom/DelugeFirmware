@@ -26,9 +26,16 @@
 #include "processing/source.h"
 #include "util/comparison.h"
 
+#include "processing/sound/synth_mode_traits.h"
 #include <hid/display/oled.h>
 
+namespace deluge::gui {
+
 extern gui::menu_item::Submenu dxMenu;
+
+} // namespace deluge::gui
+
+using deluge::gui::dxMenu;
 
 namespace deluge::gui::menu_item::osc {
 class Type final : public Selection, public FormattedTitle {
@@ -91,7 +98,7 @@ public:
 		    l10n::getView(STRING_FOR_WAVETABLE),     //<
 		};
 
-		if (soundEditor.currentSound->getSynthMode() == SynthMode::RINGMOD) {
+		if (synth_mode::limitsToRingmoddableOscTypes(soundEditor.currentSound->synthMode)) {
 			return options;
 		}
 
@@ -115,7 +122,7 @@ public:
 
 	bool isRelevant(ModControllableAudio* modControllable, int32_t whichThing) const override {
 		Sound* sound = static_cast<Sound*>(modControllable);
-		return (sound->getSynthMode() != SynthMode::FM);
+		return synth_mode::oscTypeApplies(sound->synthMode);
 	}
 
 	MenuItem* selectButtonPress() override {

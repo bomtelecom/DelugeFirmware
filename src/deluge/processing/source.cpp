@@ -25,6 +25,7 @@
 #include "model/settings/runtime_feature_settings.h"
 #include "processing/engines/audio_engine.h"
 #include "processing/sound/sound.h"
+#include "processing/sound/synth_mode_traits.h"
 #include "storage/audio/audio_file_manager.h"
 #include "storage/cluster/cluster.h"
 #include "storage/multi_range/multi_wave_table_range.h"
@@ -231,14 +232,14 @@ void Source::doneReadingFromFile(Sound* sound) {
 
 	SynthMode synthMode = sound->getSynthMode();
 
-	if (synthMode == SynthMode::FM) {
+	if (!synth_mode::oscTypeApplies(synthMode)) {
 		oscType = OscType::SINE;
 	}
-	else if (synthMode == SynthMode::RINGMOD) {
+	else if (synth_mode::limitsToRingmoddableOscTypes(synthMode)) {
 		oscType = std::min(oscType, kLastRingmoddableOscType);
 	}
 
-	bool isActualSampleOscillator = (synthMode != SynthMode::FM && oscType == OscType::SAMPLE);
+	bool isActualSampleOscillator = (synth_mode::mayHaveResourceOscillators(synthMode) && oscType == OscType::SAMPLE);
 
 	if (oscType == OscType::SAMPLE) {
 		for (int32_t e = 0; e < ranges.getNumElements(); e++) {

@@ -1592,7 +1592,9 @@ void ModControllableAudio::wontBeRenderedForAWhile() {
 
 void ModControllableAudio::clearModFXMemory() {
 	if (modFXType_ == ModFXType::GRAIN) {
-		grainFX->clearGrainFXBuffer();
+		if (grainFX) { // Null if enableGrain()'s allocation failed
+			grainFX->clearGrainFXBuffer();
+		}
 	}
 	else if (modFXType_ != ModFXType::NONE) {
 		modfx.resetMemory();
@@ -1610,13 +1612,15 @@ int32_t ModControllableAudio::getSamplesUntilFXTailsEnd(ModFXType modFXType) con
 	case ModFXType::CHORUS:
 		[[fallthrough]];
 	case ModFXType::CHORUS_STEREO:
-		modFXSamples = 20 * 44;
+		[[fallthrough]];
+	case ModFXType::DIMENSION:
+		modFXSamples = kModFXTailSamplesWithoutFeedback;
 		break;
 	case ModFXType::GRAIN:
 		modFXSamples = (grainFX != nullptr) ? grainFX->getSamplesToShutdown() : 0;
 		break;
 	default:
-		modFXSamples = 90 * 441;
+		modFXSamples = kModFXTailSamplesWithFeedback;
 	}
 	return std::max(modFXSamples, static_cast<int32_t>(compressor.getReleaseMS() * 44));
 }

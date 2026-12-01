@@ -24,6 +24,8 @@
 
 class Sample;
 class MultisampleRange;
+namespace deluge::gui {
+
 struct MarkerColumn;
 
 // This is just for when we're editing a Sample's loop points etc. It mostly makes use of WaveformBasicNavigator,
@@ -99,3 +101,9 @@ private:
 };
 
 extern SampleMarkerEditor sampleMarkerEditor;
+
+} // namespace deluge::gui
+
+using deluge::gui::MarkerColumn;
+using deluge::gui::SampleMarkerEditor;
+using deluge::gui::sampleMarkerEditor;
