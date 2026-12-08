@@ -336,6 +336,7 @@ void Sound::setupDefaultExpressionPatching(ParamManager* paramManager) {
 	PatchCableSet* patchCableSet = paramManager->getPatchCableSet();
 	for (auto [source, p, userAmount] : defaultExpressionCables(synthMode)) {
 		if (patchCableSet->numPatchCables >= kMaxNumPatchCables) {
+			display->displayError(Error::TOO_MANY_PATCH_CABLES);
 			return;
 		}
 		patchCableSet->patchCables[patchCableSet->numPatchCables++].setup(
@@ -588,6 +589,14 @@ Error Sound::readTagFromFileOrError(Deserializer& reader, char const* tagName, P
 				modulatorRetriggerPhase[0] = reader.readTagOrAttributeValueInt();
 				reader.exitTag("retrigPhase");
 			}
+			else if (!strcmp(tagName, "warp")) {
+				analogWarpTypes[0] = stringToWarpType(reader.readTagOrAttributeValue());
+				reader.exitTag("warp");
+			}
+			else if (!strcmp(tagName, "ratio")) {
+				analogWarpRatios[0] = reader.readTagOrAttributeValueInt();
+				reader.exitTag("ratio");
+			}
 			else {
 				reader.exitTag(tagName);
 			}
@@ -615,6 +624,14 @@ Error Sound::readTagFromFileOrError(Deserializer& reader, char const* tagName, P
 			else if (!strcmp(tagName, "retrigPhase")) {
 				modulatorRetriggerPhase[1] = reader.readTagOrAttributeValueInt();
 				reader.exitTag("retrigPhase");
+			}
+			else if (!strcmp(tagName, "warp")) {
+				analogWarpTypes[1] = stringToWarpType(reader.readTagOrAttributeValue());
+				reader.exitTag("warp");
+			}
+			else if (!strcmp(tagName, "ratio")) {
+				analogWarpRatios[1] = reader.readTagOrAttributeValueInt();
+				reader.exitTag("ratio");
 			}
 			else if (!strcmp(tagName, "toModulator1")) {
 				modulator1ToModulator0 = reader.readTagOrAttributeValueInt();
@@ -2618,6 +2635,10 @@ void Sound::render(ModelStackWithThreeMainThings* modelStack, std::span<StereoSa
 	std::span sound_mono{sound_memory, output.size()};
 	std::span sound_stereo{(StereoSample*)sound_memory, output.size()};
 
+	if (synth_mode::usesAnalogOscillators(synthMode) && !voices_.empty()) [[unlikely]] {
+		analogBlock = virtualAnalogBlock(*this);
+	}
+
 	if (!voices_.empty()) {
 
 		// Very often, we'll just apply panning here at the Sound level rather than the Voice level
@@ -2634,6 +2655,7 @@ void Sound::render(ModelStackWithThreeMainThings* modelStack, std::span<StereoSa
 		q31_t hpfFreq = getSmoothedPatchedParamValue(params::LOCAL_HPF_FREQ, *paramManager);
 		bool doLPF = thisHasFilters
 		             && (lpfMode == FilterMode::TRANSISTOR_24DB_DRIVE
+		                 || lpfMode == FilterMode::LPG // the voice's VCA, and its cell is lit by the envelope
 		                 || paramManager->getPatchCableSet()->doesParamHaveSomethingPatchedToIt(params::LOCAL_LPF_FREQ)
 		                 || (lpfFreq < 0x7FFFFFD2) || (lpfMorph > std::numeric_limits<q31_t>::min()));
 		bool doHPF =
@@ -3164,6 +3186,22 @@ void Sound::applyTemplate(deluge::SoundTemplate soundTemplate, ModelStackWithThr
 	using deluge::modulation::EnvelopeFollow;
 	using deluge::modulation::EnvelopeMode;
 
+	// Each cable a template adds where the sound lacks it needs a free slot. Checked before changing anything, so the
+	// template applies whole or not at all. The DX7 and sample templates delete the sound's cables first.
+	if (soundTemplate == SoundTemplate::ADSR || soundTemplate == SoundTemplate::DRUM) {
+		PatchCableSet* cables = modelStack->paramManager->getPatchCableSet();
+		int32_t missing = 0;
+		for (auto [source, p, userAmount] : defaultExpressionCables(synthMode)) {
+			ParamDescriptor destination;
+			destination.setToHaveParamOnly(p);
+			missing += static_cast<int32_t>(cables->getPatchCableIndex(source, destination) == 255);
+		}
+		if (cables->numPatchCables + missing > kMaxNumPatchCables) {
+			display->displayError(Error::TOO_MANY_PATCH_CABLES);
+			return;
+		}
+	}
+
 	// Changing modes, oscillators and cables under sounding notes isn't worth the edge cases - Synth Mode does the same
 	killAllVoices();
 
@@ -3356,6 +3394,7 @@ void Sound::setSynthMode(SynthMode value, Song* song) {
 			break;
 		case SynthMode::SUBTRACTIVE:
 		case SynthMode::RINGMOD:
+		case SynthMode::VIRTUAL_ANALOG: // keeps the mod knobs and filters as they are
 			break;
 		}
 
@@ -3379,6 +3418,18 @@ void Sound::setSynthMode(SynthMode value, Song* song) {
 			// switch the filters off so they don't render unless deliberately enabled
 			lpfMode = FilterMode::OFF;
 			hpfMode = FilterMode::OFF;
+			break;
+		case SynthMode::VIRTUAL_ANALOG:
+			// saw oscillators, each FM'd by its warper at ratio 1.00, through a lowpass gate: a complex oscillator's
+			// classic partner. The HPF slot stays an SVF band, which costs nothing until its knob comes up from the
+			// bottom (Sound::render skips it there)
+			for (Source& source : sources) {
+				source.setOscType(OscType::SAW);
+			}
+			analogWarpTypes.fill(AnalogWarpType::FM);
+			analogWarpRatios.fill(100); // 1.00
+			lpfMode = FilterMode::LPG;
+			hpfMode = FilterMode::SVF_BAND;
 			break;
 		case SynthMode::SUBTRACTIVE:
 		case SynthMode::RINGMOD:
@@ -3441,6 +3492,7 @@ void Sound::setNumUnison(int32_t newNum, ModelStackWithSoundFlags* modelStack) {
 				bool needsOwnResources = sources[s].oscType == OscType::SAMPLE || sources[s].oscType == OscType::DX7;
 				newPart.active = oldPart.active && !needsOwnResources;
 				newPart.oscPos = oldPart.oscPos;
+				newPart.oscAux = oldPart.oscAux; // a supersaw's side phases, or the virtual analog units
 				newPart.phaseIncrementStoredValue = oldPart.phaseIncrementStoredValue;
 				newPart.carrierFeedback = oldPart.carrierFeedback;
 			}
@@ -3847,7 +3899,7 @@ Error Sound::readSourceFromFile(Deserializer& reader, int32_t s, ParamManagerFor
 					return Error::INSUFFICIENT_RAM;
 				}
 
-				Error error = readRoundRobinAlternates(reader, range);
+				Error error = readSampleTable(reader, range);
 				if (error != Error::NONE) {
 					return error;
 				}
@@ -3863,6 +3915,36 @@ Error Sound::readSourceFromFile(Deserializer& reader, int32_t s, ParamManagerFor
 					return Error::INSUFFICIENT_RAM;
 				}
 				range->rrMode = (MultisampleRange::RRMode)readRRModeFromFile(reader, tagName);
+			}
+		}
+		// Velocity ranges live in the round-robin alternates table, which overlaps the wavetable holder.
+		// A file carrying them on a wavetable oscillator would have setVelocityRange() allocate that
+		// table and write over the holder, so skip them like any unrecognised tag. See
+		// Source::hasMultisampleRanges().
+		else if (!strcmp(tagName, "velocityRangeMin")) {
+			if (!source->hasMultisampleRanges()) {
+				reader.exitTag(tagName);
+			}
+			else {
+				MultisampleRange* range = (MultisampleRange*)source->getOrCreateFirstRange();
+				if (!range) {
+					return Error::INSUFFICIENT_RAM;
+				}
+				uint8_t min = readVelocityRangeFromFile(reader, tagName, MultisampleRange::kDefaultVelocityMin);
+				range->setVelocityRange(0, min, range->getVelocityRangeMax(0));
+			}
+		}
+		else if (!strcmp(tagName, "velocityRangeMax")) {
+			if (!source->hasMultisampleRanges()) {
+				reader.exitTag(tagName);
+			}
+			else {
+				MultisampleRange* range = (MultisampleRange*)source->getOrCreateFirstRange();
+				if (!range) {
+					return Error::INSUFFICIENT_RAM;
+				}
+				uint8_t max = readVelocityRangeFromFile(reader, tagName, MultisampleRange::kDefaultVelocityMax);
+				range->setVelocityRange(0, range->getVelocityRangeMin(0), max);
 			}
 		}
 		else if (!strcmp(tagName, "sampleRanges") || !strcmp(tagName, "wavetableRanges")) {
@@ -3931,11 +4013,23 @@ Error Sound::readSourceFromFile(Deserializer& reader, int32_t s, ParamManagerFor
 								((SampleHolderForVoice*)holder)->setCents(reader.readTagOrAttributeValueInt());
 								reader.exitTag("cents");
 							}
+							else if (!strcmp(tagName, "velocityRangeMin")) {
+								auto* msRange = (MultisampleRange*)tempRange;
+								uint8_t min =
+								    readVelocityRangeFromFile(reader, tagName, MultisampleRange::kDefaultVelocityMin);
+								msRange->setVelocityRange(0, min, msRange->getVelocityRangeMax(0));
+							}
+							else if (!strcmp(tagName, "velocityRangeMax")) {
+								auto* msRange = (MultisampleRange*)tempRange;
+								uint8_t max =
+								    readVelocityRangeFromFile(reader, tagName, MultisampleRange::kDefaultVelocityMax);
+								msRange->setVelocityRange(0, msRange->getVelocityRangeMin(0), max);
+							}
 							else if (!strcmp(tagName, "variantVolume")) {
 								((SampleHolderForVoice*)holder)->volume = readVariantVolumeFromFile(reader, tagName);
 							}
 							else if (!strcmp(tagName, "roundRobinAlternates")) {
-								Error error = readRoundRobinAlternates(reader, (MultisampleRange*)tempRange);
+								Error error = readSampleTable(reader, (MultisampleRange*)tempRange);
 								if (error != Error::NONE) {
 									tempRange->~MultiRange();
 									return error;
@@ -4048,6 +4142,12 @@ void Sound::writeSourceToFile(Serializer& writer, int32_t s, char const* tagName
 			if (range->sampleHolder.cents) {
 				writer.writeAttribute("cents", range->sampleHolder.cents);
 			}
+			if (range->getVelocityRangeMin(0) != MultisampleRange::kDefaultVelocityMin) {
+				writer.writeAttribute("velocityRangeMin", range->getVelocityRangeMin(0));
+			}
+			if (range->getVelocityRangeMax(0) != MultisampleRange::kDefaultVelocityMax) {
+				writer.writeAttribute("velocityRangeMax", range->getVelocityRangeMax(0));
+			}
 			if (range->sampleHolder.volume != kVariantVolumeUnity) {
 				writer.writeAttribute("variantVolume", range->sampleHolder.volume);
 			}
@@ -4086,6 +4186,12 @@ void Sound::writeSourceToFile(Serializer& writer, int32_t s, char const* tagName
 					}
 					if (alternateHolder->cents) {
 						writer.writeAttribute("cents", alternateHolder->cents);
+					}
+					if (range->getVelocityRangeMin(a + 1) != MultisampleRange::kDefaultVelocityMin) {
+						writer.writeAttribute("velocityRangeMin", range->getVelocityRangeMin(a + 1));
+					}
+					if (range->getVelocityRangeMax(a + 1) != MultisampleRange::kDefaultVelocityMax) {
+						writer.writeAttribute("velocityRangeMax", range->getVelocityRangeMax(a + 1));
 					}
 					if (alternateHolder->volume != kVariantVolumeUnity) {
 						writer.writeAttribute("variantVolume", alternateHolder->volume);
@@ -4674,6 +4780,11 @@ void Sound::writeToFile(Serializer& writer, bool savingSong, ParamManager* param
 		writer.writeAttribute("transpose", modulatorTranspose[0]);
 		writer.writeAttribute("cents", modulatorCents[0]);
 		writer.writeAttribute("retrigPhase", modulatorRetriggerPhase[0]);
+		if (synth_mode::usesAnalogOscillators(synthMode)) {
+			writer.writeAttribute("warp", warpTypeToString(analogWarpTypes[0]));
+			writer.writeAttribute("ratio",
+			                      warpRatioHundredths(analogWarpRatios[0], modulatorTranspose[0], modulatorCents[0]));
+		}
 		writer.closeTag();
 
 		writer.writeOpeningTagBeginning("modulator2");
@@ -4681,6 +4792,11 @@ void Sound::writeToFile(Serializer& writer, bool savingSong, ParamManager* param
 		writer.writeAttribute("cents", modulatorCents[1]);
 		writer.writeAttribute("retrigPhase", modulatorRetriggerPhase[1]);
 		writer.writeAttribute("toModulator1", modulator1ToModulator0);
+		if (synth_mode::usesAnalogOscillators(synthMode)) {
+			writer.writeAttribute("warp", warpTypeToString(analogWarpTypes[1]));
+			writer.writeAttribute("ratio",
+			                      warpRatioHundredths(analogWarpRatios[1], modulatorTranspose[1], modulatorCents[1]));
+		}
 		writer.closeTag();
 	}
 

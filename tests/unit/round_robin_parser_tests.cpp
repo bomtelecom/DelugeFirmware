@@ -8,7 +8,7 @@
 namespace {
 
 // Lightweight stand-ins for SampleHolderForVoice / MultisampleRange, exposing exactly the members
-// readRoundRobinAlternates() touches.
+// readSampleTable() touches.
 struct FakeHolder {
 	std::string filePath;
 	int32_t transpose = 0;
@@ -26,14 +26,27 @@ struct FakeRange {
 	uint8_t rrCount = 0;
 	uint8_t rrIndex = 0;
 	uint8_t rrMode = 0;
-	FakeHolder holders[kMaxRoundRobinAlternates];
+	FakeHolder holders[kMaxSampleTable];
 	bool failAllocation = false;
+	uint8_t velocityRangeMin[kMaxRoundRobinSlots] = {1, 1, 1, 1};
+	uint8_t velocityRangeMax[kMaxRoundRobinSlots] = {127, 127, 127, 127};
 
 	FakeHolder* ensureAlternateHolder(uint8_t alternateSlotIndex) {
-		if (failAllocation || alternateSlotIndex >= kMaxRoundRobinAlternates) {
+		if (failAllocation || alternateSlotIndex >= kMaxSampleTable) {
 			return nullptr;
 		}
 		return &holders[alternateSlotIndex];
+	}
+
+	uint8_t getVelocityRangeMin(uint8_t slotIndex) const { return velocityRangeMin[slotIndex]; }
+	uint8_t getVelocityRangeMax(uint8_t slotIndex) const { return velocityRangeMax[slotIndex]; }
+	bool setVelocityRange(uint8_t slotIndex, uint8_t min, uint8_t max) {
+		if (slotIndex >= kMaxRoundRobinSlots) {
+			return false;
+		}
+		velocityRangeMin[slotIndex] = min;
+		velocityRangeMax[slotIndex] = max;
+		return true;
 	}
 };
 
@@ -181,7 +194,7 @@ TEST(RoundRobinParser, parsesTwoFullAlternates) {
 	range.rrCount = 3; // Stale values must be reset by the parser.
 	range.rrIndex = 2;
 
-	CHECK_TRUE(readRoundRobinAlternates(reader, &range) == Error::NONE);
+	CHECK_TRUE(readSampleTable(reader, &range) == Error::NONE);
 
 	CHECK_EQUAL(2, range.rrCount);
 	CHECK_EQUAL(0, range.rrIndex);
@@ -206,7 +219,7 @@ TEST(RoundRobinParser, doesNotTouchRrMode) {
 	FakeRange range;
 	range.rrMode = 2; // NoRepeat
 
-	CHECK_TRUE(readRoundRobinAlternates(reader, &range) == Error::NONE);
+	CHECK_TRUE(readSampleTable(reader, &range) == Error::NONE);
 	CHECK_EQUAL(2, range.rrMode);
 }
 
@@ -222,7 +235,7 @@ TEST(RoundRobinParser, reinitialisesReusedHolders) {
 	range.holders[0].cents = -3;
 	range.holders[0].endPos = 12345;
 
-	CHECK_TRUE(readRoundRobinAlternates(reader, &range) == Error::NONE);
+	CHECK_TRUE(readSampleTable(reader, &range) == Error::NONE);
 	CHECK_EQUAL(0, range.holders[0].transpose);
 	CHECK_EQUAL(0, range.holders[0].cents);
 	CHECK_EQUAL(0, range.holders[0].endPos);
@@ -240,7 +253,7 @@ TEST(RoundRobinParser, capsAtMaxAlternatesAndSkipsExtras) {
 	reader.strings = {"1.wav", "2.wav", "3.wav", "4.wav"};
 
 	FakeRange range;
-	CHECK_TRUE(readRoundRobinAlternates(reader, &range) == Error::NONE);
+	CHECK_TRUE(readSampleTable(reader, &range) == Error::NONE);
 
 	CHECK_EQUAL(3, range.rrCount);
 	// The 4th file name must NOT have been consumed into any holder.
@@ -259,7 +272,7 @@ TEST(RoundRobinParser, skipsUnknownTagsWithoutDesync) {
 	reader.strings = {"a.wav"};
 
 	FakeRange range;
-	CHECK_TRUE(readRoundRobinAlternates(reader, &range) == Error::NONE);
+	CHECK_TRUE(readSampleTable(reader, &range) == Error::NONE);
 
 	CHECK_EQUAL(1, range.rrCount);
 	STRCMP_EQUAL("a.wav", range.holders[0].filePath.c_str());
@@ -275,8 +288,36 @@ TEST(RoundRobinParser, propagatesAllocationFailure) {
 	FakeRange range;
 	range.failAllocation = true;
 
-	CHECK_TRUE(readRoundRobinAlternates(reader, &range) == Error::INSUFFICIENT_RAM);
+	CHECK_TRUE(readSampleTable(reader, &range) == Error::INSUFFICIENT_RAM);
 	CHECK_EQUAL(0, range.rrCount);
+}
+
+TEST(RoundRobinParser, parsesVelocityRangeOnAlternate) {
+	MockDeserializer reader;
+	reader.names = {
+	    "alternate", "fileName", "velocityRangeMin", "velocityRangeMax", "", "",
+	};
+	reader.strings = {"a.wav"};
+	reader.ints = {40, 90};
+
+	FakeRange range;
+	CHECK_TRUE(readSampleTable(reader, &range) == Error::NONE);
+
+	CHECK_EQUAL(1, range.rrCount);
+	CHECK_EQUAL(40, range.getVelocityRangeMin(1));
+	CHECK_EQUAL(90, range.getVelocityRangeMax(1));
+}
+
+TEST(RoundRobinParser, alternateWithoutVelocityRangeKeepsDefaults) {
+	MockDeserializer reader;
+	reader.names = {"alternate", "fileName", "", ""};
+	reader.strings = {"a.wav"};
+
+	FakeRange range;
+	CHECK_TRUE(readSampleTable(reader, &range) == Error::NONE);
+
+	CHECK_EQUAL(1, range.getVelocityRangeMin(1));
+	CHECK_EQUAL(127, range.getVelocityRangeMax(1));
 }
 
 TEST(RoundRobinParser, emptyArrayYieldsNoAlternates) {
@@ -286,8 +327,103 @@ TEST(RoundRobinParser, emptyArrayYieldsNoAlternates) {
 	FakeRange range;
 	range.rrCount = 2;
 
-	CHECK_TRUE(readRoundRobinAlternates(reader, &range) == Error::NONE);
+	CHECK_TRUE(readSampleTable(reader, &range) == Error::NONE);
 	CHECK_EQUAL(0, range.rrCount);
+}
+
+TEST(RoundRobinParser, alternateWithOutOfRangeVelocityFallsBackToDefaults) {
+	// End to end through the alternates parser: a hand-edited 300/-1 pair leaves the slot on the
+	// full 1-127 band rather than on the 44/255 the raw cast would have produced.
+	MockDeserializer reader;
+	reader.names = {"alternate", "fileName", "velocityRangeMin", "velocityRangeMax", "", ""};
+	reader.strings = {"loud.wav"};
+	reader.ints = {300, -1};
+
+	FakeRange range;
+	CHECK_TRUE(readSampleTable(reader, &range) == Error::NONE);
+
+	CHECK_EQUAL(1, range.rrCount);
+	CHECK_EQUAL(1, range.getVelocityRangeMin(1));
+	CHECK_EQUAL(127, range.getVelocityRangeMax(1));
+}
+
+TEST(RoundRobinParser, backwardsVelocityPairIsLeftAlone) {
+	// min > max is not reconciled at read time: the two attributes arrive independently, and any
+	// "keep them ordered" rule would corrupt a correctly-written file purely because of attribute
+	// order. Both values are in range, so both are stored exactly as written.
+	MockDeserializer reader;
+	reader.names = {"alternate", "fileName", "velocityRangeMin", "velocityRangeMax", "", ""};
+	reader.strings = {"a.wav"};
+	reader.ints = {100, 60};
+
+	FakeRange range;
+	CHECK_TRUE(readSampleTable(reader, &range) == Error::NONE);
+
+	CHECK_EQUAL(100, range.getVelocityRangeMin(1));
+	CHECK_EQUAL(60, range.getVelocityRangeMax(1));
+}
+
+// --- readVelocityRangeFromFile() -------------------------------------------------------------
+//
+// Velocity bands are the only round-robin numbers a song file can carry that the menu itself can't
+// produce out of range, so they're the ones worth guarding. Tested directly rather than only
+// through readSampleTable() because the same helper backs four more read sites in
+// sound.cpp (the primary sample's band, at source level and per zone).
+
+TEST_GROUP(VelocityRangeParser){};
+
+TEST(VelocityRangeParser, validValuesPassThroughUnchanged) {
+	for (int32_t value : {1, 2, 64, 126, 127}) {
+		MockDeserializer reader;
+		reader.ints = {value};
+		CHECK_EQUAL(value, readVelocityRangeFromFile(reader, "velocityRangeMin", 1));
+	}
+}
+
+TEST(VelocityRangeParser, outOfRangeFallsBackToTheEndsOwnDefault) {
+	// A min falls back to 1 and a max to 127 - between them the full default band, which is exactly
+	// what a slot carrying no velocity attributes at all already gets. Failing open like this keeps
+	// the slot reachable; clamping would not (a mangled max of -1 would clamp to 1, leaving a band
+	// of 1-1 that no realistic velocity plays).
+	for (int32_t invalid : {0, -1, 128, 200, 300, 100000}) {
+		MockDeserializer readerMin;
+		readerMin.ints = {invalid};
+		CHECK_EQUAL(1, readVelocityRangeFromFile(readerMin, "velocityRangeMin", 1));
+
+		MockDeserializer readerMax;
+		readerMax.ints = {invalid};
+		CHECK_EQUAL(127, readVelocityRangeFromFile(readerMax, "velocityRangeMax", 127));
+	}
+}
+
+TEST(VelocityRangeParser, guardsTheTruncationTrap) {
+	// The whole reason the helper exists. Assigning the raw int straight into a uint8_t truncates
+	// first, so these three would have arrived as 44, 0 and 255 - and 44 in particular is a
+	// perfectly legal velocity, so no check after the cast could ever have caught it.
+	MockDeserializer r300;
+	r300.ints = {300}; // (uint8_t)300 == 44
+	CHECK_EQUAL(1, readVelocityRangeFromFile(r300, "velocityRangeMin", 1));
+
+	MockDeserializer r256;
+	r256.ints = {256}; // (uint8_t)256 == 0
+	CHECK_EQUAL(1, readVelocityRangeFromFile(r256, "velocityRangeMin", 1));
+
+	MockDeserializer rNeg;
+	rNeg.ints = {-1}; // (uint8_t)-1 == 255
+	CHECK_EQUAL(127, readVelocityRangeFromFile(rNeg, "velocityRangeMax", 127));
+}
+
+TEST(VelocityRangeParser, consumesTheTagExactlyOnce) {
+	MockDeserializer reader;
+	reader.ints = {64};
+	readVelocityRangeFromFile(reader, "velocityRangeMin", 1);
+	CHECK_EQUAL(1, reader.exitTagCalls);
+
+	// Rejecting a value must still consume its tag, or the rest of the file parses off by one.
+	MockDeserializer bad;
+	bad.ints = {300};
+	readVelocityRangeFromFile(bad, "velocityRangeMin", 1);
+	CHECK_EQUAL(1, bad.exitTagCalls);
 }
 
 TEST(RoundRobinParser, jsonLeavesReaderAfterTheArray) {
@@ -303,7 +439,7 @@ TEST(RoundRobinParser, jsonLeavesReaderAfterTheArray) {
 	}
 
 	FakeRange range;
-	CHECK_TRUE(readRoundRobinAlternates(reader, &range) == Error::NONE);
+	CHECK_TRUE(readSampleTable(reader, &range) == Error::NONE);
 
 	CHECK_EQUAL(2, range.rrCount);
 	STRCMP_EQUAL("a.wav", range.holders[0].filePath.c_str());
@@ -320,7 +456,7 @@ TEST(RoundRobinParser, jsonSkipsAlternatesPastTheCap) {
 	// reader must come out in the same place as for one it kept.
 	JsonTokenDeserializer reader;
 	reader.tokens = {"["};
-	for (int32_t i = 0; i < kMaxRoundRobinAlternates + 1; i++) {
+	for (int32_t i = 0; i < kMaxSampleTable + 1; i++) {
 		appendJsonAlternate(reader.tokens, std::to_string(i) + ".wav", i);
 	}
 	for (std::string token : {"]", "key:rrMode", "int:1", "}"}) {
@@ -328,9 +464,9 @@ TEST(RoundRobinParser, jsonSkipsAlternatesPastTheCap) {
 	}
 
 	FakeRange range;
-	CHECK_TRUE(readRoundRobinAlternates(reader, &range) == Error::NONE);
+	CHECK_TRUE(readSampleTable(reader, &range) == Error::NONE);
 
-	CHECK_EQUAL(kMaxRoundRobinAlternates, range.rrCount);
+	CHECK_EQUAL(kMaxSampleTable, range.rrCount);
 	STRCMP_EQUAL("rrMode", reader.readNextTagOrAttributeName());
 	CHECK_EQUAL(1, reader.readTagOrAttributeValueInt());
 }
