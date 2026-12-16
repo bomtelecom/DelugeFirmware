@@ -48,6 +48,8 @@ public:
 Error& shownError();
 // How many notifications the firmware has shown, e.g. a horizontal menu's of the value an edit set.
 int32_t& notificationsShown();
+// Whether a load's animation is showing, e.g. the sample browser's while it loads a folder.
+bool loadingAnimationShowing();
 // The last text the firmware showed as its console's, e.g. "Clip multiplied", which a test resets.
 std::string& consoleTextShown();
 // The last popup's text the firmware showed, e.g. "Automation pasted", which a test resets.
@@ -83,4 +85,11 @@ public:
 		playbackHandler.lastSwungTickActioned = playbackHandler.lastTimerTickActioned - ticks;
 	}
 };
+
+// An SD card in the tests' memory (unbuilt_card.cpp). No card is in until a test inserts one, and the firmware mounts
+// it as it mounts a card put in (StorageManager::initSD()). It's blank: FAT12 with 4 kB clusters, so a test writes its
+// files to it through the firmware's FatFs.
+void insertBlankCard();
+// Takes the card out. The firmware's file system forgets it, as a card's removal makes it.
+void ejectCard();
 } // namespace firmware_host

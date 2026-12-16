@@ -14,8 +14,8 @@ such as macOS. CTest runs both binaries with the other tests.
 
 - **The firmware's.** `CMakeLists.txt` builds every source under `src/deluge` but start-up (`deluge.cpp`), the
   firmware's own allocator, the drivers, the encoders' interrupts, the debug port and the audio engine, which the
-  codec drives; and builds FatFs, the firmware's `printf` and the virtual analog oscillators (`src/dsp`). That's the
-  song, clips, instruments, sounds, parameters, playback, MIDI input, the MIDI engine, the UI and what it draws into.
+  codec drives; and builds FatFs, the firmware's `printf`, the virtual analog oscillators (`src/dsp`) and NE10's FFT
+  in C, which stands in for its NEON one, e.g. to detect a sample's pitch (`unbuilt_dsp.cpp`). That's the song, clips, instruments, sounds, parameters, playback, MIDI input, the MIDI engine, the UI and what it draws into.
   The UI's objects (the views, the sound editor, the browsers) are the firmware's, made by their own constructors, so
   what the firmware reads of them is what it reads on the device. The linker takes from all of it what the tests
   reach.
@@ -25,11 +25,16 @@ such as macOS. CTest runs both binaries with the other tests.
   signature, declared by the firmware's own header, so a change to one stops the build; each variable its type and
   the value the firmware gives it.
 - **What a stand-in does.** A question about the hardware is answered as the hardware answers with nothing
-  connected: no card is in, there's no USB controller, and with no codec no audio runs, so the audio routine has
-  nothing to render, no gate is scheduled and no voice starts, a note waiting for a render to start it in. What's
-  sent to hardware with nothing on the other end goes nowhere: what the display and the serial ports send, and what
-  the CV outputs' DAC and the output pins are given. The timers don't run, so the scheduler's clock and the timers'
-  registers read 0. Anything else fails the test which calls it, naming the function (`unbuilt.h`).
+  connected: no card is in (unless a test puts one in, below), there's no USB controller, and with no codec no audio
+  runs, so the audio routine has nothing to render, no gate is scheduled and no voice starts, a note waiting for a
+  render to start it in. What's sent to hardware with nothing on the other end goes nowhere: what the display and the
+  serial ports send, and what the CV outputs' DAC and the output pins are given. The timers don't run, so the
+  scheduler's clock and the timers' registers read 0. Anything else fails the test which calls it, naming the function
+  (`unbuilt.h`).
+- **The card.** A test can put in a card in memory (`firmware_host::insertBlankCard()`): blank, FAT12 with 4 kB
+  clusters, which the firmware mounts as it mounts a card put in (`StorageManager::initSD()`) and the test writes its
+  files to through the firmware's FatFs. The card does each of the reads the firmware queues for the background, e.g.
+  of the clusters a sample starts with, the moment the firmware kicks it (`sd_async_kick()`).
 - **Start-up.** Each runner first sets what the firmware's start-up sets before anything runs
   (`firmware_host::startAsTheFirmwareDoes()`): each parameter's range and neutral value, which the patcher renders
   from (`functionsInit()`), a device's settings as blank flash leaves them (`FlashStorage::resetSettings()`), and the
@@ -51,7 +56,8 @@ such as macOS. CTest runs both binaries with the other tests.
   `version/`) with the version in the top-level `CMakeLists.txt`, as a release build does. A song is saved with it,
   and a load converts files from older firmware by it, so a song the tests save loads as one from this firmware.
 - **The allocator** is `../parameters/mocks/memory.cpp`, which can fail a chosen allocation, and checks frees and
-  each block it's asked the size of.
+  each block it's asked the size of. What the firmware makes stealable, e.g. a sample's clusters, is in its stealable
+  region, as the firmware checks; the allocator steals nothing back, so it stays until its owner frees it.
 
 ## Destruction and leaks
 

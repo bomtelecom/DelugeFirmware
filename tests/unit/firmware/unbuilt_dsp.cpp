@@ -1,6 +1,7 @@
 // The firmware's ARM-only signal processing, which the instrument tests don't build: the live pitch shifter's, the
-// supersaw's and the DX7 operators' NEON, and NE10's NEON FFTs. Each function has the firmware's signature and fails
-// the test which calls it (unbuilt.h).
+// supersaw's and the DX7 operators' NEON, and NE10's NEON FFTs. NE10's FFT of real values in C, which is built, stands
+// in for its NEON one; each other function has the firmware's signature and fails the test which calls it
+// (unbuilt.h).
 #include "dsp/fixed/osc/supersaw.h"
 #include "processing/live/live_pitch_shifter_play_head.h"
 #include "unbuilt.h"
@@ -47,12 +48,11 @@ void neon_fm_kernel(const int32_t* /*in*/, const int32_t* /*busin*/, int32_t* /*
                     int32_t /*phase0*/, int32_t /*freq*/, int32_t /*gain1*/, int32_t /*dgain*/) {
 	unbuiltFirmware();
 }
-ne10_fft_r2c_cfg_int32_t ne10_fft_alloc_r2c_int32(ne10_int32_t /*nfft*/) {
-	unbuiltFirmware();
-}
-void ne10_fft_r2c_1d_int32_neon(ne10_fft_cpx_int32_t* /*fout*/, ne10_int32_t* /*fin*/, ne10_fft_r2c_cfg_int32_t /*cfg*/,
-                                ne10_int32_t /*scaled_flag*/) {
-	unbuiltFirmware();
+// NE10's FFT in NEON, which its C version of the same transform stands in for (CMakeLists.txt), e.g. to detect a
+// sample's pitch as it loads.
+void ne10_fft_r2c_1d_int32_neon(ne10_fft_cpx_int32_t* fout, ne10_int32_t* fin, ne10_fft_r2c_cfg_int32_t cfg,
+                                ne10_int32_t scaled_flag) {
+	ne10_fft_r2c_1d_int32_c(fout, fin, cfg, scaled_flag);
 }
 void ne10_fft_c2r_1d_int32_neon(ne10_int32_t* /*fout*/, ne10_fft_cpx_int32_t* /*fin*/, ne10_fft_r2c_cfg_int32_t /*cfg*/,
                                 ne10_int32_t /*scaled_flag*/) {

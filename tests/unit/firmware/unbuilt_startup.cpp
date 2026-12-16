@@ -35,6 +35,10 @@ void deleteOldSongBeforeLoadingNew() {
 bool isShortPress(uint32_t pressTime) {
 	return ((int32_t)(AudioEngine::audioSampleTimer - pressTime) < FlashStorage::holdTime);
 }
+// The C code's way to the audio routine and its cluster loading between renders, e.g. NE10's while it sets up an FFT:
+// as AudioEngine::routineWithClusterLoading(), no audio runs, so there's nothing to do.
+extern "C" void routineWithClusterLoading() {
+}
 namespace Deluge {
 void factoryReset() {
 	unbuiltFirmware();

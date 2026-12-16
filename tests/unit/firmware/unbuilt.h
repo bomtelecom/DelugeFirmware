@@ -4,9 +4,10 @@
 // firmware's header, so a change to one stops the build, and each variable its type and the value the firmware gives
 // it.
 //
-// A question about the hardware is answered as the hardware answers with nothing connected: no card is in, there's
-// no USB controller, with no codec no audio runs, and what the display and serial ports send goes nowhere. Anything
-// else fails the test which calls it, naming the function: the test has reached code it doesn't cover.
+// A question about the hardware is answered as the hardware answers with nothing connected: no card is in unless a
+// test puts one in (firmware_host.h), there's no USB controller, with no codec no audio runs, and what the display and
+// serial ports send goes nowhere. Anything else fails the test which calls it, naming the function: the test has
+// reached code it doesn't cover.
 #pragma once
 #include <source_location>
 

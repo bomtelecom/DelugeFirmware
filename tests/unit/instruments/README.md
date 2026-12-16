@@ -10,7 +10,8 @@ The parameter tests (`../parameters`) send the same input to a synth, for what i
 cover how each instrument passes a message on, and MIDI Follow's way to a parameter through
 `Output::getModelStackWithParam()`, in `instrument_input_tests.cpp`; in `knob_value_tests.cpp` and
 `song_round_trip_tests.cpp`, the values a parameter of each kind takes from the firmware's own controls and files;
-in `automation_region_tests.cpp`, automation written over a region of a clip, as the automation editor writes a pad's;
+in `folder_import_tests.cpp`, a folder of samples loaded from a card into a kit or a synth; in
+`automation_region_tests.cpp`, automation written over a region of a clip, as the automation editor writes a pad's;
 in `automation_view_tests.cpp`, the automation view as its documentation describes it; in
 `arranger_view_tests.cpp`, the arranger's edits and their undo; in `freeze_tests.cpp`, the gestures found to freeze the
 firmware, and random sequences of them; in `note_recording_tests.cpp`, notes recorded from the clip view's audition
@@ -84,6 +85,25 @@ The five from `AnInstrumentsOwnUse...` to `...TrackSolo...` each cover one of th
 for a song's write from doing again what it did as it arrived (`Output::SongWrite::replaying()`): removing any one
 fails its test and no other. Each has something move on before the write ends, so that a second handling would put
 it back: another controller moves the wheel, or a toggle would undo itself.
+
+## Loading a folder
+
+The folder import tests open the sample browser on a kit's drum or a synth, as its oscillator's `FILE` opens it, put
+the cursor on a folder of WAV files they wrote to a card in memory, and load it all: into the kit as `LOAD ALL` does
+(`SampleBrowser::importFolderAsKit()`), or into the synth as `MULTISAMPLES` does
+(`SampleBrowser::importFolderAsMultisamples()`). The firmware reads the folder and the files from the card through
+its own file system and WAV reader, and detects each sample's pitch for the synth.
+
+| Test | Shows |
+| --- | --- |
+| `ADrumsTakesLoadIntoOneRowsVariants` | Files whose names match once `rr` take and `vel` velocity tags are taken out load into one row's variants: two velocity tags make a row of two velocity layers split halfway between them, three `rr` takes a row that cycles them in order, and `Tom1` and `Tom2` a row each |
+| `VariationTagsMakeTakesToo` | `var`, `vari` and `variation` take tags group takes as `rr` does, e.g. `Clap_var1` and `Clap_var2`, or `Shaker Variation 1` and `Shaker Variation 2` |
+| `VelocityLayersOfAlternatingTakes` | Two takes of each of two velocity layers make one row whose layers' takes share their band |
+| `AFifthTakeStartsAnotherRow` | A row holds 4 takes, and a fifth starts another row, its name made unique |
+| `FilesWithoutTagsLoadARowEach` | Files without tags load a row each, as before takes could share a row: `1-Snare` and `2-Snare` are two drums |
+| `ARowWhoseOscillatorWasAWavetableLoadsItsSample` | The row whose oscillator opened the browser, set to a wavetable, is switched to a sample and loads its takes into the zone that switch makes |
+| `ASoundsTakesShareAZoneWhateverNoteTheyreOn` | In a synth, a sound's takes, each pitched differently, share a zone: two `rr` takes cycle, and two velocity tags make two velocity layers |
+| `SamplesWithoutTagsGetAZoneForEachNote` | In a synth, samples without tags get a zone for each note, lowest first, as before |
 
 ## The automation view
 

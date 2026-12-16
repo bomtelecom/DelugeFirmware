@@ -18,6 +18,8 @@ struct Allocation {
 	// NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays)
 	std::unique_ptr<std::byte[]> memory = nullptr;
 	uint32_t size = 0;
+	// Made stealable, as the firmware makes e.g. a sample's clusters: on the device, in its stealable region.
+	bool stealable = false;
 };
 std::vector<Allocation> allocations;
 size_t attempts = 0;
@@ -73,7 +75,7 @@ GeneralMemoryAllocator::GeneralMemoryAllocator() : lock(false) {
 }
 // These definitions implement the production allocator interface, which is not static.
 // NOLINTBEGIN(readability-convert-member-functions-to-static)
-void* GeneralMemoryAllocator::alloc(uint32_t requiredSize, bool /*mayUseOnChipRam*/, bool /*makeStealable*/,
+void* GeneralMemoryAllocator::alloc(uint32_t requiredSize, bool /*mayUseOnChipRam*/, bool makeStealable,
                                     void* /*thingNotToStealFrom*/) {
 	size_t attempt = attempts++;
 	if (attempt >= fail_at && attempt < fail_until) {
@@ -85,7 +87,7 @@ void* GeneralMemoryAllocator::alloc(uint32_t requiredSize, bool /*mayUseOnChipRa
 		// NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays)
 		auto memory = std::make_unique_for_overwrite<std::byte[]>(requiredSize);
 		auto* address = memory.get();
-		allocations.push_back({.memory = std::move(memory), .size = requiredSize});
+		allocations.push_back({.memory = std::move(memory), .size = requiredSize, .stealable = makeStealable});
 		return address;
 	} catch (std::bad_alloc const&) {
 		return nullptr;
@@ -134,7 +136,13 @@ extern "C" void delugeDealloc(void* address) {
 void* GeneralMemoryAllocator::allocExternal(uint32_t size) {
 	return alloc(size, false, false, nullptr);
 }
+// What was made stealable is in the stealable region, which the firmware checks of e.g. a sample's cluster; anything
+// else is in external memory.
 // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-int32_t GeneralMemoryAllocator::getRegion(void* /*address*/) {
+int32_t GeneralMemoryAllocator::getRegion(void* address) {
+	auto allocation = findAllocation(address);
+	if (allocation != allocations.end() && allocation->stealable) {
+		return MEMORY_REGION_STEALABLE;
+	}
 	return MEMORY_REGION_EXTERNAL;
 }

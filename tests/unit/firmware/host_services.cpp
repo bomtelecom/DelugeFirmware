@@ -49,7 +49,8 @@ public:
 		deluge::l10n::chosenLanguage = &deluge::l10n::built_in::english;
 		display = this;
 	}
-	size_t getNumBrowserAndMenuLines() override { unexpectedDisplay("getNumBrowserAndMenuLines"); }
+	// As many as the OLED shows, e.g. of a browser's files.
+	size_t getNumBrowserAndMenuLines() override { return 3; }
 	void displayPopup(char const* newText, int8_t /*numFlashes*/, bool /*alignRight*/, uint8_t /*drawDot*/,
 	                  int32_t /*blinkSpeed*/, PopupType type) override {
 		show(newText, type);
@@ -60,11 +61,12 @@ public:
 	void freezeWithError(char const* text) override { unexpectedDisplay(text); }
 	bool isLayerCurrentlyOnTop(NumericLayer* /*layer*/) override { unexpectedDisplay("isLayerCurrentlyOnTop"); }
 	void displayError(Error error) override { shown = error; }
-	void removeWorkingAnimation() override { unexpectedDisplay("removeWorkingAnimation"); }
+	// A load's animation, e.g. the sample browser's "Working" while it loads a folder, kept for the test to read.
+	void removeWorkingAnimation() override { loading = false; }
 	void displayLoadingAnimationText(char const* /*text*/, bool /*delayed*/, bool /*transparent*/) override {
-		unexpectedDisplay("displayLoadingAnimationText");
+		loading = true;
 	}
-	void removeLoadingAnimation() override { unexpectedDisplay("removeLoadingAnimation"); }
+	void removeLoadingAnimation() override { loading = false; }
 	bool hasPopup() override { return popup.has_value(); }
 	bool hasPopupOfType(PopupType type) override { return popup == type; }
 	void consoleText(char const* text) override { console = text; }
@@ -74,6 +76,7 @@ public:
 	}
 	Error shown = Error::NONE;
 	int32_t notifications = 0;
+	bool loading = false;
 	std::string console;
 	// The type of the popup showing, if any, and the last popup's text.
 	std::optional<PopupType> popup;
@@ -97,6 +100,9 @@ void firmware_host::startAsTheFirmwareDoes() {
 
 Error& firmware_host::shownError() {
 	return test_display.shown;
+}
+bool firmware_host::loadingAnimationShowing() {
+	return test_display.loading;
 }
 int32_t& firmware_host::notificationsShown() {
 	return test_display.notifications;

@@ -14,6 +14,9 @@ void runRoutine() {
 }
 void routineWithClusterLoading(bool /*mayProcessUserActionsBetween*/) {
 }
+// No audio runs, so no sample is previewing for a load to stop first (the sample browser's).
+void stopAnyPreviewing() {
+}
 // The audio log is a debugging aid, off in a release build. Destroying an instrument writes to it.
 void logAudioAction(char const* /*string*/, const char* /*file*/, int /*line*/) {
 }
@@ -88,9 +91,6 @@ VoiceSample* solicitVoiceSample() {
 	unbuiltFirmware();
 }
 void songSwapAboutToHappen() {
-	unbuiltFirmware();
-}
-void stopAnyPreviewing() {
 	unbuiltFirmware();
 }
 void timeStretcherUnassigned(TimeStretcher* /*timeStretcher*/) {

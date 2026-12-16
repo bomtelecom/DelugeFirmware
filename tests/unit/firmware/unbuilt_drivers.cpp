@@ -85,8 +85,9 @@ void uartPrintNumber(int32_t /*number*/) {
 void uartPrintln(char const* /*output*/) {
 	unbuiltFirmware();
 }
+// The debug port, which nothing's connected to: what's printed to it goes nowhere, e.g. the interval between two
+// samples' notes the synth's folder import prints.
 void uartPrintlnFloat(float /*number*/) {
-	unbuiltFirmware();
 }
 struct UartItem uartItems[NUM_UART_ITEMS] = {};
 char midiTxBuffer[MIDI_TX_BUFFER_SIZE] = {};
